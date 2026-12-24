@@ -1,3 +1,4 @@
+import java.net.URL
 import java.security.MessageDigest
 
 plugins {
@@ -122,7 +123,7 @@ val downloadSherpaOnnx by tasks.registering {
         if (!tarFile.exists()) {
             logger.lifecycle("[sherpa] Downloading $sherpaUrl")
             tarFile.outputStream().use { out ->
-                java.net.URL(sherpaUrl).openStream().use { it.copyTo(out) }
+                URL(sherpaUrl).openStream().use { stream -> stream.copyTo(out) }
             }
         }
         val digest = MessageDigest.getInstance("SHA-256")
