@@ -19,22 +19,25 @@ By design, **no speech-model file (.onnx/.bin/.gguf/.pt) is inside the
 APK or this repo** — the APK is only code + native libraries. On first
 use the app downloads the model in-app:
 
-| File | Size | Source |
-|---|---|---|
-| `base-encoder.int8.onnx` | 29,120,534 bytes | Hugging Face `csukuangfj/sherpa-onnx-whisper-base` |
-| `base-decoder.int8.onnx` | 130,672,026 bytes | same repo |
-| `base-tokens.txt` | 816,730 bytes | same repo |
-| **Total** | **160,609,290 bytes (~153 MiB)** | |
+| Model | Files | Total (decimal) | Role |
+|---|---|---|---|
+| **Whisper large-v3-turbo** (default) | `turbo-encoder.int8.onnx` 674,716,297 B · `turbo-decoder.int8.onnx` 361,080,764 B · `turbo-tokens.txt` 816,730 B | **1,036,613,791 B (~1.04 GB)** | Default. Multilingual, much stronger than base, ~4x faster than large-v3 |
+| Whisper large-v3 (optional "max accuracy") | `large-v3-encoder.int8.onnx` 766,671,985 B · `large-v3-decoder.int8.onnx` 1,008,265,203 B · `large-v3-tokens.txt` 816,730 B | **1,775,753,918 B (~1.78 GB)** | Highest accuracy, slower |
+| Whisper base (optional fast fallback) | `base-encoder.int8.onnx` 29,120,534 B · `base-decoder.int8.onnx` 130,672,026 B · `base-tokens.txt` 816,730 B | **160,609,290 B (~161 MB)** | Weakest; may loop/hallucinate |
 
-Downloads go to a `.part` temp file, are verified by exact size and
-SHA-256, then atomically renamed into app-private storage
-(`files/models/whisper-base-int8/`). The Transcribe button stays
-disabled until a verified model is present. **Delete model** in the app
-removes it; it can be re-downloaded at any time.
+The tokens file is byte-identical across the three Whisper repos (same
+tokenizer). Sizes/SHA-256 are pinned in `ModelSpec`/`ModelManager.kt`;
+downloads stream to a `.part` file with HTTP Range resume, are verified
+with exact size + SHA-256, then atomically renamed into app-private
+storage (`files/models/<model>/`). The Transcribe button stays disabled
+until a verified model is present. **Delete model** removes it (and any
+partial download); it can be re-downloaded at any time. A download
+dialog shows the size and free storage first; not enough free space
+disables the Download button.
 
-Why this model: multilingual Whisper *base* (int8-quantized) is the
-smallest Whisper size that handles Hindi + English mixtures reliably
-on a phone-class CPU. The language can be auto-detected, or forced to
+Why turbo: it is multilingual (so mixed Hindi + English / Hinglish works)
+and far stronger than base, while staying much faster than large-v3 on
+a phone-class CPU. The language can be auto-detected, or forced to
 English or Hindi in the app.
 
 ## How it works
@@ -46,8 +49,10 @@ English or Hindi in the app.
    MediaCodec decodes it; samples are downmixed to mono and linearly
    resampled to 16 kHz, streamed chunk-by-chunk to a PCM16 WAV on disk
    (long files never load wholly into RAM).
-3. **Transcribe** — the WAV is fed to sherpa-onnx Whisper in
-   25-second segments; segment texts are joined.
+3. **Transcribe** — an energy-based VAD splits the WAV into
+   speech-bearing windows of at most 30 seconds (the model's native
+   length); silence/noise never reaches the model, which is a classic
+   source of invented/looping text. Segment texts are joined.
 4. **Result** — view, **Copy**, **Share**, or **Save .txt**.
 
 Container/codec support is exactly what Android's MediaCodec supports
@@ -91,7 +96,13 @@ adb install pixel-transcriber.apk
 - Formats/codecs are limited by Android MediaCodec on the device.
 - Whisper *base* is a tradeoff: fast on Tensor G3 and good for
   Hinglish, but expect occasional errors on noisy audio, heavy code-
-  switching mid-sentence, or very long files (transcribed in segments).
+  switching mid-sentence, or very long files (transcribed in 30 s
+  windows with silence skipped). The default turbo model is much
+  stronger; large-v3 is available as an optional "max accuracy"
+  choice. sherpa-onnx's Whisper backend only supports greedy search
+  (no beam search / temperature / condition-on-previous-logs), so the
+  anti-loop work is the stronger model + 30 s windows + silence
+  skipping, not decoder sampling tweaks.
 - Editing the transcript in-app is not supported — copy/share/save only.
 
 See `AGENTS/COMPLETIONS/android-transcriber.md` for the build report

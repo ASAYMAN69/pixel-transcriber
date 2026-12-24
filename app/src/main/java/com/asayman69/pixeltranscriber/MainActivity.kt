@@ -1,5 +1,6 @@
 package com.asayman69.pixeltranscriber
 
+import android.content.Context
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -9,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -47,6 +51,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private const val PREFS_NAME = "pixel_transcriber_settings"
+private const val KEY_SELECTED_MODEL = "selected_model_id"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,12 +94,22 @@ private fun TranscriberScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val prefs = remember {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
-    var modelInstalled by remember { mutableStateOf(false) }
-    var modelSizeText by remember { mutableStateOf("") }
+    var selectedModelId by remember {
+        mutableStateOf(prefs.getString(KEY_SELECTED_MODEL, null) ?: ModelSpec.DEFAULT.id)
+    }
+    val selectedSpec = ModelSpec.fromId(selectedModelId) ?: ModelSpec.DEFAULT
+
+    var modelCorrupt by remember(selectedSpec) { mutableStateOf(false) }
     var isDownloadingModel by remember { mutableStateOf(false) }
     var modelDownloadFraction by remember { mutableStateOf(0f) }
+    var modelDownloadText by remember { mutableStateOf("") }
+    var pendingDownload by remember { mutableStateOf<ModelSpec.Model?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var refreshKey by remember { mutableStateOf(0) }
 
     var pickedFile by remember { mutableStateOf<PickedFile?>(null) }
     var language by remember { mutableStateOf(TranscriptionLanguage.AUTO) }
@@ -103,17 +120,71 @@ private fun TranscriberScreen() {
     var resultText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    fun refreshModelStatus() {
-        val manager = ModelManager(context)
-        modelInstalled = manager.isInstalled()
-        modelSizeText = if (modelInstalled) {
-            ModelSpec.formatSize(manager.installedSizeBytes()) + " on this device"
-        } else {
-            ""
+    val selectedManager = remember(selectedSpec) { ModelManager(context, selectedSpec) }
+    val selectedInstalled = selectedManager.isInstalled()
+    val freeSpaceBytes = remember(selectedSpec, refreshKey) {
+        selectedManager.availableFreeSpaceBytes()
+    }
+
+    LaunchedEffect(selectedSpec) {
+        modelCorrupt = false
+    }
+
+    fun selectModel(spec: ModelSpec.Model) {
+        selectedModelId = spec.id
+        prefs.edit().putString(KEY_SELECTED_MODEL, spec.id).apply()
+        modelDownloadFraction = 0f
+        modelDownloadText = ""
+    }
+
+    fun downloadSelected(spec: ModelSpec.Model) {
+        scope.launch {
+            isDownloadingModel = true
+            modelDownloadFraction = 0f
+            modelDownloadText = "Starting…"
+            errorText = null
+            try {
+                withContext(Dispatchers.IO) {
+                    ModelManager(context, spec).download { done, total, fileName ->
+                        modelDownloadFraction =
+                            if (total > 0) done.toFloat() / total.toFloat() else 0f
+                        modelDownloadText = buildString {
+                            append(ModelSpec.formatSize(done))
+                            append(" / ")
+                            append(ModelSpec.formatSize(total))
+                            if (fileName.isNotEmpty()) {
+                                append(" · ")
+                                append(fileName)
+                            }
+                        }
+                    }
+                }
+                refreshKey++
+                modelCorrupt = false
+            } catch (e: Exception) {
+                errorText = "Model download failed: ${e.message}"
+            } finally {
+                isDownloadingModel = false
+                modelDownloadFraction = 0f
+                modelDownloadText = ""
+            }
         }
     }
 
-    LaunchedEffect(Unit) { refreshModelStatus() }
+    fun deleteSelected() {
+        scope.launch {
+            val manager = ModelManager(context, selectedSpec)
+            val freed = manager.installedSizeBytes()
+            withContext(Dispatchers.IO) { manager.deleteModel() }
+            refreshKey++
+            modelCorrupt = false
+            errorText = if (freed > 0) {
+                "Model deleted (freed ${ModelSpec.formatSize(freed)})."
+            } else {
+                "Model files were already gone."
+            }
+        }
+    }
 
     val saveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -170,7 +241,7 @@ private fun TranscriberScreen() {
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState())
         ) {
-            // ---- Model card ------------------------------------------------
+            // ---- Model card -----------------------------------------------
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -183,64 +254,149 @@ private fun TranscriberScreen() {
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        "${ModelSpec.MODEL_NAME} · " +
-                            ModelSpec.formatSize(ModelSpec.TOTAL_SIZE_BYTES) +
-                            " · downloaded in-app, not bundled"
+                        "Pick a model. It is downloaded in-app, SHA-256 verified, " +
+                            "and never bundled in the APK.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
-                    if (modelInstalled) {
-                        Text("Downloaded ✓ $modelSizeText")
-                        OutlinedButton(
-                            onClick = { showDeleteConfirm = true },
-                            enabled = !isDownloadingModel && !isWorking,
-                            modifier = Modifier.padding(top = 8.dp)
-                        ) { Text("Delete model") }
-                    } else {
-                        Text("Not downloaded yet. Transcription is blocked until it is.")
-                        if (isDownloadingModel) {
+
+                    ModelSpec.ALL.forEach { spec ->
+                        val installed = ModelManager(context, spec).isInstalled()
+                        val selected = spec.id == selectedModelId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(
+                                    enabled = !isDownloadingModel && !isWorking
+                                ) { selectModel(spec) }
+                                .padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = { selectModel(spec) },
+                                enabled = !isDownloadingModel && !isWorking
+                            )
+                            Column(
+                                modifier = Modifier.padding(start = 8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        spec.displayName,
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    if (spec.isDefault) {
+                                        Text(
+                                            "  default",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    buildString {
+                                        append(ModelSpec.formatSize(spec.totalSizeBytes))
+                                        append(" · ")
+                                        append(if (installed) "Downloaded" else "Not downloaded")
+                                        if (installed) {
+                                            append(
+                                                " (" +
+                                                    ModelSpec.formatSize(
+                                                        ModelManager(context, spec)
+                                                            .installedSizeBytes()
+                                                    ) +
+                                                    " on this device)"
+                                            )
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    spec.description,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    // Selected model actions / storage used.
+                    Text(
+                        if (selectedInstalled) {
+                            if (modelCorrupt) {
+                                "⚠ Downloaded, but the SHA-256 check failed. " +
+                                    "Re-download to fix it."
+                            } else {
+                                "Downloaded ✓ ${ModelSpec.formatSize(selectedManager.installedSizeBytes())} on this device"
+                            }
+                        } else {
+                            "Not downloaded yet. Transcription is blocked until it is."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    Text(
+                        "Free storage: " +
+                            if (freeSpaceBytes >= 0) {
+                                ModelSpec.formatSize(freeSpaceBytes)
+                            } else {
+                                "unknown"
+                            },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    when {
+                        isDownloadingModel -> {
                             LinearProgressIndicator(
-                                progress = { modelDownloadFraction },
+                                progress = { modelDownloadFraction.coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 8.dp)
+                                    .padding(top = 12.dp)
                             )
                             Text(
-                                "Downloading… " +
-                                    (modelDownloadFraction * 100).toInt() + "%"
+                                "Downloading… $modelDownloadText " +
+                                    "(${(modelDownloadFraction * 100).toInt()}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(top = 4.dp)
                             )
-                        } else {
+                        }
+
+                        selectedInstalled && modelCorrupt -> {
                             Button(
-                                onClick = {
-                                    scope.launch {
-                                        isDownloadingModel = true
-                                        errorText = null
-                                        try {
-                                            withContext(Dispatchers.IO) {
-                                                ModelManager(context).download { done, total ->
-                                                    modelDownloadFraction =
-                                                        if (total > 0) {
-                                                            done.toFloat() / total.toFloat()
-                                                        } else {
-                                                            0f
-                                                        }
-                                                }
-                                            }
-                                            refreshModelStatus()
-                                        } catch (e: Exception) {
-                                            errorText =
-                                                "Model download failed: ${e.message}"
-                                        } finally {
-                                            isDownloadingModel = false
-                                        }
-                                    }
-                                },
+                                onClick = { pendingDownload = selectedSpec },
+                                enabled = !isWorking,
                                 modifier = Modifier.padding(top = 8.dp)
-                            ) { Text("Download model") }
+                            ) { Text("Download again") }
+                            OutlinedButton(
+                                onClick = { showDeleteConfirm = true },
+                                enabled = !isWorking,
+                                modifier = Modifier.padding(top = 8.dp)
+                            ) { Text("Delete model") }
+                        }
+
+                        selectedInstalled -> {
+                            OutlinedButton(
+                                onClick = { showDeleteConfirm = true },
+                                enabled = !isWorking,
+                                modifier = Modifier.padding(top = 8.dp)
+                            ) { Text("Delete model") }
+                        }
+
+                        else -> {
+                            Button(
+                                onClick = { pendingDownload = selectedSpec },
+                                enabled = !isWorking,
+                                modifier = Modifier.padding(top = 8.dp)
+                            ) {
+                                Text(
+                                    "Download ${ModelSpec.formatSize(selectedSpec.totalSizeBytes)}"
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // ---- File card -------------------------------------------------
+            // ---- File card --------------------------------------------------
             Card(
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                 colors = CardDefaults.cardColors(
@@ -282,7 +438,7 @@ private fun TranscriberScreen() {
                 }
             }
 
-            // ---- Language --------------------------------------------------
+            // ---- Language ---------------------------------------------------
             Text(
                 "Language",
                 style = MaterialTheme.typography.titleMedium,
@@ -299,15 +455,16 @@ private fun TranscriberScreen() {
                     )
                 }
             }
-            Text("Auto-detect works for mixed Hindi + English audio.")
+            Text("Auto-detect works for mixed Hindi + English audio.", style = MaterialTheme.typography.bodySmall)
 
-            // ---- Transcribe ------------------------------------------------
+            // ---- Transcribe --------------------------------------------------
             Button(
                 onClick = {
                     val source = pickedFile ?: return@Button
                     scope.launch {
                         isWorking = true
                         errorText = null
+                        modelCorrupt = false
                         resultText = ""
                         try {
                             val wav = File(context.cacheDir, "extracted.wav")
@@ -319,12 +476,29 @@ private fun TranscriberScreen() {
                                     progressFraction = fraction
                                 }
                             }
+
+                            // One SHA-256 pass over the model, with an
+                            // honest progress label, before any inference.
+                            progressText = "Checking model integrity (SHA-256)…"
+                            progressFraction = null
+                            val verified = withContext(Dispatchers.IO) {
+                                ModelManager(context, selectedSpec).verifyIntegrity()
+                            }
+                            if (!verified) {
+                                modelCorrupt = true
+                                errorText = "The speech model files failed their " +
+                                    "SHA-256 check (missing, corrupt, or the wrong " +
+                                    "model). Delete the model and download it again."
+                                return@launch
+                            }
+
                             progressText = "Transcribing on-device…"
                             progressFraction = null
                             val text = withContext(Dispatchers.Default) {
-                                Transcriber(context).transcribeWav(
+                                Transcriber(context, selectedSpec).transcribeWav(
                                     wavFile = wav,
-                                    language = language
+                                    language = language,
+                                    verifyIntegrity = false,
                                 ) { segment, count ->
                                     progressText =
                                         "Transcribing… segment $segment of $count"
@@ -344,7 +518,7 @@ private fun TranscriberScreen() {
                         }
                     }
                 },
-                enabled = pickedFile != null && modelInstalled &&
+                enabled = pickedFile != null && selectedInstalled &&
                     !isWorking && !isDownloadingModel,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -353,7 +527,7 @@ private fun TranscriberScreen() {
                 Text(
                     when {
                         isWorking -> "Working…"
-                        !modelInstalled -> "Transcribe (download model first)"
+                        !selectedInstalled -> "Transcribe (download model first)"
                         pickedFile == null -> "Transcribe (pick a file first)"
                         else -> "Transcribe"
                     }
@@ -383,7 +557,7 @@ private fun TranscriberScreen() {
                 )
             }
 
-            // ---- Result ----------------------------------------------------
+            // ---- Result ------------------------------------------------------
             if (resultText.isNotEmpty()) {
                 Text(
                     "Transcript",
@@ -430,11 +604,58 @@ private fun TranscriberScreen() {
                 "On-device only: your file never leaves the phone. " +
                     "Supported formats are whatever Android's media " +
                     "codecs on this device can decode. arm64-v8a only " +
-                    "(Pixel 8 / Tensor G3).",
+                    "(Pixel 8 / Tensor G3). " +
+                    "Decoding: sherpa-onnx Whisper uses greedy search " +
+                    "(its backend does not expose beam search or temperature); " +
+                    "VAD-segmented 30-second windows keep output clean.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 16.dp)
             )
         }
+    }
+
+    pendingDownload?.let { spec ->
+        val total = spec.totalSizeBytes
+        val free = ModelManager(context, spec).availableFreeSpaceBytes()
+        val enough = free < 0 || free >= total
+        AlertDialog(
+            onDismissRequest = { pendingDownload = null },
+            title = { Text("Download ${spec.displayName}?") },
+            text = {
+                Column {
+                    Text("Size: ${ModelSpec.formatSize(total)}")
+                    Text(
+                        "Free storage now: " +
+                            if (free >= 0) ModelSpec.formatSize(free) else "unknown"
+                    )
+                    Text(
+                        if (enough) {
+                            "Stored in app-private storage. Transcription is blocked " +
+                                "until the download finishes."
+                        } else {
+                            "Warning: not enough free space. You need about " +
+                                "${ModelSpec.formatSize(total)}; free at least that much first."
+                        }
+                    )
+                    Text(
+                        spec.description,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDownload = null
+                        downloadSelected(spec)
+                    },
+                    enabled = enough
+                ) { Text("Download") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDownload = null }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showDeleteConfirm) {
@@ -443,7 +664,7 @@ private fun TranscriberScreen() {
             title = { Text("Delete speech model?") },
             text = {
                 Text(
-                    "This frees ${ModelSpec.formatSize(ModelSpec.TOTAL_SIZE_BYTES)} " +
+                    "This frees ${ModelSpec.formatSize(selectedSpec.totalSizeBytes)} " +
                         "of storage. You can download the model again any time."
                 )
             },
@@ -451,19 +672,12 @@ private fun TranscriberScreen() {
                 TextButton(
                     onClick = {
                         showDeleteConfirm = false
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                ModelManager(context).deleteModel()
-                            }
-                            refreshModelStatus()
-                        }
+                        deleteSelected()
                     }
                 ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
             }
         )
     }
