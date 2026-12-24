@@ -1,0 +1,13 @@
+*.iml
+.gradle/
+local.properties
+/.idea/
+build/
+app/build/
+app/src/main/jniLibs/
+captures/
+.externalNativeBuild/
+.cxx/
+app/*.apk
+app.apk
+.kotlin/

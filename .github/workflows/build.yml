@@ -1,0 +1,73 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Generate release signing keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/pixel-transcriber.keystore" \
+            -alias pixel-transcriber \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass pixel-transcriber-ci \
+            -keypass pixel-transcriber-ci \
+            -dname "CN=Pixel Transcriber, O=ASAYMAN69, C=XX"
+
+      - name: Run unit tests and assemble release APK
+        env:
+          PIXEL_TRANS_KEYSTORE: ${{ runner.temp }}/pixel-transcriber.keystore
+          PIXEL_TRANS_KEYSTORE_PASSWORD: pixel-transcriber-ci
+          PIXEL_TRANS_KEY_ALIAS: pixel-transcriber
+          PIXEL_TRANS_KEY_PASSWORD: pixel-transcriber-ci
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace
+
+      - name: Verify APK contents (arm64 libs present, no model files)
+        run: |
+          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          echo "APK: $APK"
+          unzip -l "$APK" | tee /tmp/apk-listing.txt
+          grep -q 'lib/arm64-v8a/libsherpa-onnx-jni.so' /tmp/apk-listing.txt
+          grep -q 'lib/arm64-v8a/libonnxruntime.so' /tmp/apk-listing.txt
+          if grep -qiE '\.(onnx|gguf|pt|pth|ckpt)$' /tmp/apk-listing.txt; then
+            echo "ERROR: a speech model file is inside the APK!"
+            exit 1
+          fi
+          echo "OK: arm64 native libs present, no model files inside APK."
+          cp "$APK" pixel-transcriber.apk
+          sha256sum pixel-transcriber.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixel-transcriber-apk
+          path: pixel-transcriber.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pixel-transcriber.apk
+          generate_release_notes: true
