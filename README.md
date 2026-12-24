@@ -3,8 +3,8 @@
 On-device speech-to-text for the Google Pixel 8 (Tensor G3). Pick any
 audio or video file Android can decode, and the app transcribes it
 entirely on the phone — no server, no uploads, no account. Mixed
-Hindi + English (Hinglish) audio works, because the engine is a
-multilingual Whisper model.
+Hindi + English (Hinglish) and Bengali audio work, because the engine
+is a multilingual Whisper model.
 
 - **Platform:** Pixel 8 / Tensor G3, **arm64-v8a only**. minSdk 26, targetSdk 35.
 - **Stack:** Kotlin + Jetpack Compose. Android MediaExtractor/MediaCodec
@@ -35,10 +35,10 @@ partial download); it can be re-downloaded at any time. A download
 dialog shows the size and free storage first; not enough free space
 disables the Download button.
 
-Why turbo: it is multilingual (so mixed Hindi + English / Hinglish works)
-and far stronger than base, while staying much faster than large-v3 on
-a phone-class CPU. The language can be auto-detected, or forced to
-English or Hindi in the app.
+Why turbo: it is multilingual (so mixed Hindi + English / Hinglish and
+Bengali work) and far stronger than base, while staying much faster
+than large-v3 on a phone-class CPU. The language can be auto-detected,
+or forced to English, Hindi or Bengali in the app.
 
 ## How it works
 
@@ -95,8 +95,8 @@ adb install pixel-transcriber.apk
   packaged, so there is no emulator build of this APK.
 - Formats/codecs are limited by Android MediaCodec on the device.
 - Whisper *base* is a tradeoff: fast on Tensor G3 and good for
-  Hinglish, but expect occasional errors on noisy audio, heavy code-
-  switching mid-sentence, or very long files (transcribed in 30 s
+  Hinglish/Bengali, but expect occasional errors on noisy audio, heavy
+  code-switching mid-sentence, or very long files (transcribed in 30 s
   windows with silence skipped). The default turbo model is much
   stronger; large-v3 is available as an optional "max accuracy"
   choice. sherpa-onnx's Whisper backend only supports greedy search

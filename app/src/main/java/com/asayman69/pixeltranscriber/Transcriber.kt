@@ -21,6 +21,7 @@ enum class TranscriptionLanguage(val displayName: String, val whisperCode: Strin
     AUTO("Auto-detect", ""),
     ENGLISH("English", "en"),
     HINDI("Hindi", "hi"),
+    BENGALI("Bengali", "bn"),
 }
 
 /**

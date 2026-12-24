@@ -11,13 +11,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -88,7 +91,7 @@ private fun formatDurationMs(ms: Long): String {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TranscriberScreen() {
     val context = LocalContext.current
@@ -444,18 +447,24 @@ private fun TranscriberScreen() {
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(top = 16.dp)
             )
-            Row(modifier = Modifier.selectableGroup()) {
+            FlowRow(
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 TranscriptionLanguage.entries.forEach { option ->
                     FilterChip(
                         selected = language == option,
                         onClick = { language = option },
                         label = { Text(option.displayName) },
-                        modifier = Modifier.padding(end = 8.dp),
                         enabled = !isWorking
                     )
                 }
             }
-            Text("Auto-detect works for mixed Hindi + English audio.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Auto-detect works for mixed Hindi, English and Bengali audio.",
+                style = MaterialTheme.typography.bodySmall
+            )
 
             // ---- Transcribe --------------------------------------------------
             Button(
