@@ -326,4 +326,7 @@ object AudioExtractor {
 
     private fun MediaFormat.getIntegerOrDefault(key: String, default: Int): Int =
         if (containsKey(key)) getInteger(key) else default
+
+    private fun MediaFormat.getLongOrDefault(key: String, default: Long): Long =
+        if (containsKey(key)) getLong(key) else default
 }
