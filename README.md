@@ -60,6 +60,22 @@ on the device (e.g. MP3, AAC/M4A, WAV, OGG, MP4/MOV video with AAC,
 WebM/Opus, and similar). Anything Android cannot decode shows a plain
 error instead of crashing.
 
+## Background processing (1.3.0)
+
+Downloads and transcriptions run in foreground services with a
+notification (progress plus a Cancel action), so they continue when the
+app is closed or the screen turns off. The Whisper recognizer is created
+lazily when a job actually starts and released in a `finally` block when
+the job finishes, is canceled, or the service stops. There is no resident
+model cache and therefore no idle timeout. Job state and transcripts are
+stored in app-private storage (`filesDir/jobs/...`,
+`filesDir/transcripts/...`) so running/finished/canceled jobs are visible
+when the app is reopened. Only one heavy job runs at a time (download XOR
+transcription). Downloads resume from the `.part` file after process death;
+a transcription restarts from the beginning after a process kill (no
+per-segment checkpoint). Cancel keeps completed segments and labels them
+partial.
+
 ## Build
 
 CI (GitHub Actions, `.github/workflows/build.yml`) builds the release
@@ -105,5 +121,6 @@ adb install pixel-transcriber.apk
   skipping, not decoder sampling tweaks.
 - Editing the transcript in-app is not supported — copy/share/save only.
 
-See `AGENTS/COMPLETIONS/android-transcriber.md` for the build report
-(APK size/SHA-256, what was tested, what was not).
+See `AGENTS/COMPLETIONS/android-transcriber.md` (1.0.0),
+`AGENTS/COMPLETIONS/bengali-support.md` (1.2.0) and
+`AGENTS/COMPLETIONS/background-lifecycle.md` (1.3.0) for build reports.
