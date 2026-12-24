@@ -1,23 +1,30 @@
 package com.asayman69.pixeltranscriber
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 private const val PREFS_NAME = "pixel_transcriber_settings"
 private const val KEY_SELECTED_MODEL = "selected_model_id"
@@ -88,7 +97,7 @@ private fun formatDurationMs(ms: Long): String {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TranscriberScreen() {
     val context = LocalContext.current
@@ -115,10 +124,15 @@ private fun TranscriberScreen() {
     var language by remember { mutableStateOf(TranscriptionLanguage.AUTO) }
 
     var isWorking by remember { mutableStateOf(false) }
+    var isPreparing by remember { mutableStateOf(false) }
+    var staleJob by remember { mutableStateOf<JobRecord?>(null) }
     var progressText by remember { mutableStateOf("") }
     var progressFraction by remember { mutableStateOf<Float?>(null) }
     var resultText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var activeJobId by remember { mutableStateOf<String?>(null) }
+    var jobStatusLabel by remember { mutableStateOf("") }
+    var notificationsGranted by remember { mutableStateOf<Boolean?>(null) }
 
     val selectedManager = remember(selectedSpec) { ModelManager(context, selectedSpec) }
     val selectedInstalled = selectedManager.isInstalled()
@@ -130,6 +144,99 @@ private fun TranscriberScreen() {
         modelCorrupt = false
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> notificationsGranted = granted }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            notificationsGranted = true
+        }
+    }
+
+    // Jobs run in TranscriptionService; this only mirrors persisted state so
+    // the UI (and a returned app) shows progress/results.
+    LaunchedEffect(Unit) {
+        JobRepository.attach(context)
+        JobRepository.jobs.collect { jobs ->
+            val newest = jobs.firstOrNull()
+            val running = jobs.firstOrNull { it.status == JobStatus.RUNNING }
+            activeJobId = running?.id
+            isWorking = running != null
+            staleJob = if (running != null &&
+                TranscriptionService.activeJobIdInProcess != running.id &&
+                System.currentTimeMillis() - running.updatedAt > 15_000L
+            ) running else null
+            progressFraction = running?.takeIf { it.totalSegments != null }?.progressFraction
+            progressText = when {
+                running == null -> ""
+                running.phase == JobPhase.EXTRACTING -> "Extracting audio…"
+                running.phase == JobPhase.LOADING_MODEL -> "Loading model…"
+                else ->
+                    "Transcribing… segment ${running.processedSegments} of ${running.totalSegments ?: "?"}"
+            }
+            when (newest?.status) {
+                JobStatus.FINISHED -> {
+                    resultText = newest.resultText ?: ""
+                    jobStatusLabel = if (newest.partial) "Partial (canceled)" else "Finished"
+                    errorText = null
+                }
+                JobStatus.CANCELED -> {
+                    resultText = newest.resultText ?: ""
+                    jobStatusLabel = if (newest.partial) "Partial (canceled)" else "Canceled"
+                    errorText = null
+                }
+                JobStatus.FAILED -> {
+                    resultText = ""
+                    jobStatusLabel = "Failed"
+                    errorText = newest.error ?: "Transcription failed."
+                    modelCorrupt = newest.error?.contains("SHA-256", ignoreCase = true) == true ||
+                        newest.error?.contains("integrity", ignoreCase = true) == true
+                }
+                JobStatus.RUNNING -> {
+                    resultText = ""
+                    jobStatusLabel = "Running in background"
+                }
+                null -> {
+                    resultText = ""
+                    jobStatusLabel = ""
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        DownloadRepository.attach(context)
+        DownloadRepository.state.collect { state ->
+            isDownloadingModel = state?.running == true
+            modelDownloadFraction = state?.fraction ?: 0f
+            modelDownloadText = if (state == null) {
+                ""
+            } else {
+                buildString {
+                    append(ModelSpec.formatSize(state.downloaded))
+                    append(" / ")
+                    append(ModelSpec.formatSize(state.total))
+                    if (state.currentFile.isNotEmpty()) {
+                        append(" · ")
+                        append(state.currentFile)
+                    }
+                    state.error?.let {
+                        append(" — ")
+                        append(it)
+                    }
+                }
+            }
+        }
+    }
+
     fun selectModel(spec: ModelSpec.Model) {
         selectedModelId = spec.id
         prefs.edit().putString(KEY_SELECTED_MODEL, spec.id).apply()
@@ -138,41 +245,88 @@ private fun TranscriberScreen() {
     }
 
     fun downloadSelected(spec: ModelSpec.Model) {
+        // The actual download runs in DownloadService (survives app/screen
+        // close); the UI observes DownloadRepository for progress.
+        DownloadService.start(context, spec.id)
+    }
+
+    fun startTranscription(
+        source: PickedFile,
+        spec: ModelSpec.Model,
+        lang: TranscriptionLanguage,
+    ) {
         scope.launch {
-            isDownloadingModel = true
-            modelDownloadFraction = 0f
-            modelDownloadText = "Starting…"
             errorText = null
-            try {
-                withContext(Dispatchers.IO) {
-                    ModelManager(context, spec).download { done, total, fileName ->
-                        modelDownloadFraction =
-                            if (total > 0) done.toFloat() / total.toFloat() else 0f
-                        modelDownloadText = buildString {
-                            append(ModelSpec.formatSize(done))
-                            append(" / ")
-                            append(ModelSpec.formatSize(total))
-                            if (fileName.isNotEmpty()) {
-                                append(" · ")
-                                append(fileName)
-                            }
-                        }
-                    }
+            modelCorrupt = false
+            val started = withContext(Dispatchers.IO) {
+                if (JobRepository.running() != null ||
+                    DownloadRepository.state.value?.running == true
+                ) {
+                    null
+                } else {
+                    val id = UUID.randomUUID().toString()
+                    val jobDir = File(File(context.filesDir, "jobs"), id).apply { mkdirs() }
+                    val input = File(jobDir, "input.bin")
+                    source.file.inputStream().use { input.outputStream().use { out -> it.copyTo(out) } }
+                    val now = System.currentTimeMillis()
+                    JobRepository.upsert(
+                        JobRecord(
+                            id = id,
+                            inputName = source.displayName,
+                            inputPath = input.absolutePath,
+                            modelId = spec.id,
+                            language = lang.whisperCode,
+                            status = JobStatus.RUNNING,
+                            phase = JobPhase.EXTRACTING,
+                            createdAt = now,
+                            updatedAt = now,
+                        )
+                    )
+                    id to input.absolutePath
                 }
-                refreshKey++
-                modelCorrupt = false
-            } catch (e: Exception) {
-                errorText = "Model download failed: ${e.message}"
-            } finally {
-                isDownloadingModel = false
-                modelDownloadFraction = 0f
-                modelDownloadText = ""
             }
+            if (started == null) {
+                errorText = "Another download or transcription is already running."
+            } else {
+                TranscriptionService.start(
+                    context = context,
+                    jobId = started.first,
+                    inputPath = started.second,
+                    inputName = source.displayName,
+                    modelId = spec.id,
+                    language = lang.whisperCode,
+                )
+            }
+        }
+    }
+
+    fun restartJob(job: JobRecord) {
+        scope.launch {
+            errorText = null
+            if (JobRepository.running() != null ||
+                DownloadRepository.state.value?.running == true
+            ) {
+                errorText = "Another job is already running."
+                return@launch
+            }
+            staleJob = null
+            TranscriptionService.start(
+                context = context,
+                jobId = job.id,
+                inputPath = job.inputPath,
+                inputName = job.inputName,
+                modelId = job.modelId,
+                language = job.language,
+            )
         }
     }
 
     fun deleteSelected() {
         scope.launch {
+            if (JobRepository.running() != null || DownloadRepository.state.value?.running == true) {
+                errorText = "Cannot delete while a job or download is running."
+                return@launch
+            }
             val manager = ModelManager(context, selectedSpec)
             val freed = manager.installedSizeBytes()
             withContext(Dispatchers.IO) { manager.deleteModel() }
@@ -211,7 +365,7 @@ private fun TranscriberScreen() {
         if (uri != null) {
             scope.launch {
                 errorText = null
-                isWorking = true
+                isPreparing = true
                 progressText = "Copying file into the app…"
                 progressFraction = null
                 try {
@@ -224,7 +378,7 @@ private fun TranscriberScreen() {
                 } catch (e: Exception) {
                     errorText = e.message ?: "Could not open that file."
                 } finally {
-                    isWorking = false
+                    isPreparing = false
                     progressFraction = null
                 }
             }
@@ -267,7 +421,7 @@ private fun TranscriberScreen() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(
-                                    enabled = !isDownloadingModel && !isWorking
+                                    enabled = !isDownloadingModel && !isWorking && !isPreparing
                                 ) { selectModel(spec) }
                                 .padding(top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -275,7 +429,7 @@ private fun TranscriberScreen() {
                             RadioButton(
                                 selected = selected,
                                 onClick = { selectModel(spec) },
-                                enabled = !isDownloadingModel && !isWorking
+                                enabled = !isDownloadingModel && !isWorking && !isPreparing
                             )
                             Column(
                                 modifier = Modifier.padding(start = 8.dp)
@@ -363,12 +517,12 @@ private fun TranscriberScreen() {
                         selectedInstalled && modelCorrupt -> {
                             Button(
                                 onClick = { pendingDownload = selectedSpec },
-                                enabled = !isWorking,
+                                enabled = !isWorking && !isPreparing,
                                 modifier = Modifier.padding(top = 8.dp)
                             ) { Text("Download again") }
                             OutlinedButton(
                                 onClick = { showDeleteConfirm = true },
-                                enabled = !isWorking,
+                                enabled = !isWorking && !isPreparing,
                                 modifier = Modifier.padding(top = 8.dp)
                             ) { Text("Delete model") }
                         }
@@ -376,7 +530,7 @@ private fun TranscriberScreen() {
                         selectedInstalled -> {
                             OutlinedButton(
                                 onClick = { showDeleteConfirm = true },
-                                enabled = !isWorking,
+                                enabled = !isWorking && !isPreparing,
                                 modifier = Modifier.padding(top = 8.dp)
                             ) { Text("Delete model") }
                         }
@@ -384,7 +538,7 @@ private fun TranscriberScreen() {
                         else -> {
                             Button(
                                 onClick = { pendingDownload = selectedSpec },
-                                enabled = !isWorking,
+                                enabled = !isWorking && !isPreparing,
                                 modifier = Modifier.padding(top = 8.dp)
                             ) {
                                 Text(
@@ -392,6 +546,34 @@ private fun TranscriberScreen() {
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // ---- Interrupted job ---------------------------------------------------
+            val stale = staleJob
+            if (stale != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            "Previous job interrupted",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            "“${stale.inputName}” was still running when the app " +
+                                "stopped. Restart it to transcribe the file again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        Button(
+                            onClick = { restartJob(stale) },
+                            modifier = Modifier.padding(top = 8.dp)
+                        ) { Text("Restart job") }
                     }
                 }
             }
@@ -422,7 +604,7 @@ private fun TranscriberScreen() {
                             onClick = {
                                 pickLauncher.launch(arrayOf("audio/*", "video/*"))
                             },
-                            enabled = !isWorking && !isDownloadingModel
+                            enabled = !isWorking && !isPreparing && !isDownloadingModel
                         ) { Text("Pick audio/video") }
                         if (picked != null) {
                             TextButton(
@@ -431,7 +613,7 @@ private fun TranscriberScreen() {
                                     resultText = ""
                                     errorText = null
                                 },
-                                enabled = !isWorking
+                                enabled = !isWorking && !isPreparing
                             ) { Text("Clear / New") }
                         }
                     }
@@ -444,82 +626,33 @@ private fun TranscriberScreen() {
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(top = 16.dp)
             )
-            Row(modifier = Modifier.selectableGroup()) {
+            FlowRow(
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 TranscriptionLanguage.entries.forEach { option ->
                     FilterChip(
                         selected = language == option,
                         onClick = { language = option },
                         label = { Text(option.displayName) },
-                        modifier = Modifier.padding(end = 8.dp),
-                        enabled = !isWorking
+                        enabled = !isWorking && !isPreparing
                     )
                 }
             }
-            Text("Auto-detect works for mixed Hindi + English audio.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Auto-detect works for mixed Hindi, English and Bengali audio.",
+                style = MaterialTheme.typography.bodySmall
+            )
 
             // ---- Transcribe --------------------------------------------------
             Button(
                 onClick = {
                     val source = pickedFile ?: return@Button
-                    scope.launch {
-                        isWorking = true
-                        errorText = null
-                        modelCorrupt = false
-                        resultText = ""
-                        try {
-                            val wav = File(context.cacheDir, "extracted.wav")
-                            progressText = "Extracting audio (16 kHz mono)…"
-                            progressFraction = null
-                            withContext(Dispatchers.IO) {
-                                if (wav.exists()) wav.delete()
-                                AudioExtractor.extract(source.file, wav) { fraction ->
-                                    progressFraction = fraction
-                                }
-                            }
-
-                            // One SHA-256 pass over the model, with an
-                            // honest progress label, before any inference.
-                            progressText = "Checking model integrity (SHA-256)…"
-                            progressFraction = null
-                            val verified = withContext(Dispatchers.IO) {
-                                ModelManager(context, selectedSpec).verifyIntegrity()
-                            }
-                            if (!verified) {
-                                modelCorrupt = true
-                                errorText = "The speech model files failed their " +
-                                    "SHA-256 check (missing, corrupt, or the wrong " +
-                                    "model). Delete the model and download it again."
-                                return@launch
-                            }
-
-                            progressText = "Transcribing on-device…"
-                            progressFraction = null
-                            val text = withContext(Dispatchers.Default) {
-                                Transcriber(context, selectedSpec).transcribeWav(
-                                    wavFile = wav,
-                                    language = language,
-                                    verifyIntegrity = false,
-                                ) { segment, count ->
-                                    progressText =
-                                        "Transcribing… segment $segment of $count"
-                                    progressFraction =
-                                        segment.toFloat() / count.toFloat()
-                                }
-                            }
-                            resultText = text.ifBlank {
-                                "(No speech was detected in this file.)"
-                            }
-                            progressText = ""
-                        } catch (e: Exception) {
-                            errorText = e.message ?: "Transcription failed."
-                        } finally {
-                            isWorking = false
-                            progressFraction = null
-                        }
-                    }
+                    startTranscription(source, selectedSpec, language)
                 },
                 enabled = pickedFile != null && selectedInstalled &&
-                    !isWorking && !isDownloadingModel,
+                    !isWorking && !isPreparing && !isDownloadingModel,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 16.dp)
@@ -554,6 +687,29 @@ private fun TranscriberScreen() {
                     message,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+
+            if (activeJobId != null) {
+                OutlinedButton(
+                    onClick = { activeJobId?.let { TranscriptionService.cancel(context, it) } },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                ) { Text("Cancel job") }
+            }
+            if (jobStatusLabel.isNotEmpty()) {
+                Text(
+                    jobStatusLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            if (notificationsGranted == false && Build.VERSION.SDK_INT >= 33) {
+                Text(
+                    "Notifications are off, so background jobs won't post a " +
+                        "notification. Progress and results are still visible " +
+                        "in this app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
 

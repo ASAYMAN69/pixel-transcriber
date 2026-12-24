@@ -3,8 +3,8 @@
 On-device speech-to-text for the Google Pixel 8 (Tensor G3). Pick any
 audio or video file Android can decode, and the app transcribes it
 entirely on the phone — no server, no uploads, no account. Mixed
-Hindi + English (Hinglish) audio works, because the engine is a
-multilingual Whisper model.
+Hindi + English (Hinglish) and Bengali audio work, because the engine
+is a multilingual Whisper model.
 
 - **Platform:** Pixel 8 / Tensor G3, **arm64-v8a only**. minSdk 26, targetSdk 35.
 - **Stack:** Kotlin + Jetpack Compose. Android MediaExtractor/MediaCodec
@@ -35,10 +35,10 @@ partial download); it can be re-downloaded at any time. A download
 dialog shows the size and free storage first; not enough free space
 disables the Download button.
 
-Why turbo: it is multilingual (so mixed Hindi + English / Hinglish works)
-and far stronger than base, while staying much faster than large-v3 on
-a phone-class CPU. The language can be auto-detected, or forced to
-English or Hindi in the app.
+Why turbo: it is multilingual (so mixed Hindi + English / Hinglish and
+Bengali work) and far stronger than base, while staying much faster
+than large-v3 on a phone-class CPU. The language can be auto-detected,
+or forced to English, Hindi or Bengali in the app.
 
 ## How it works
 
@@ -59,6 +59,22 @@ Container/codec support is exactly what Android's MediaCodec supports
 on the device (e.g. MP3, AAC/M4A, WAV, OGG, MP4/MOV video with AAC,
 WebM/Opus, and similar). Anything Android cannot decode shows a plain
 error instead of crashing.
+
+## Background processing (1.3.0)
+
+Downloads and transcriptions run in foreground services with a
+notification (progress plus a Cancel action), so they continue when the
+app is closed or the screen turns off. The Whisper recognizer is created
+lazily when a job actually starts and released in a `finally` block when
+the job finishes, is canceled, or the service stops. There is no resident
+model cache and therefore no idle timeout. Job state and transcripts are
+stored in app-private storage (`filesDir/jobs/...`,
+`filesDir/transcripts/...`) so running/finished/canceled jobs are visible
+when the app is reopened. Only one heavy job runs at a time (download XOR
+transcription). Downloads resume from the `.part` file after process death;
+a transcription restarts from the beginning after a process kill (no
+per-segment checkpoint). Cancel keeps completed segments and labels them
+partial.
 
 ## Build
 
@@ -95,8 +111,8 @@ adb install pixel-transcriber.apk
   packaged, so there is no emulator build of this APK.
 - Formats/codecs are limited by Android MediaCodec on the device.
 - Whisper *base* is a tradeoff: fast on Tensor G3 and good for
-  Hinglish, but expect occasional errors on noisy audio, heavy code-
-  switching mid-sentence, or very long files (transcribed in 30 s
+  Hinglish/Bengali, but expect occasional errors on noisy audio, heavy
+  code-switching mid-sentence, or very long files (transcribed in 30 s
   windows with silence skipped). The default turbo model is much
   stronger; large-v3 is available as an optional "max accuracy"
   choice. sherpa-onnx's Whisper backend only supports greedy search
@@ -105,5 +121,6 @@ adb install pixel-transcriber.apk
   skipping, not decoder sampling tweaks.
 - Editing the transcript in-app is not supported — copy/share/save only.
 
-See `AGENTS/COMPLETIONS/android-transcriber.md` for the build report
-(APK size/SHA-256, what was tested, what was not).
+See `AGENTS/COMPLETIONS/android-transcriber.md` (1.0.0),
+`AGENTS/COMPLETIONS/bengali-support.md` (1.2.0) and
+`AGENTS/COMPLETIONS/background-lifecycle.md` (1.3.0) for build reports.
