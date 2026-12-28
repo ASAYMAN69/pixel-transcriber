@@ -121,7 +121,6 @@ private fun TranscriberScreen() {
     var refreshKey by remember { mutableStateOf(0) }
 
     var pickedFile by remember { mutableStateOf<PickedFile?>(null) }
-    var language by remember { mutableStateOf(TranscriptionLanguage.AUTO) }
 
     var isWorking by remember { mutableStateOf(false) }
     var isPreparing by remember { mutableStateOf(false) }
@@ -620,36 +619,18 @@ private fun TranscriberScreen() {
                 }
             }
 
-            // ---- Language ---------------------------------------------------
+            // ---- Language (English-only for now) -----------------------------------
             Text(
-                "Language",
-                style = MaterialTheme.typography.titleMedium,
+                "Language: English (Hindi/Bengali/auto-detect are not offered in this build).",
+                style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 16.dp)
-            )
-            FlowRow(
-                modifier = Modifier.selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TranscriptionLanguage.entries.forEach { option ->
-                    FilterChip(
-                        selected = language == option,
-                        onClick = { language = option },
-                        label = { Text(option.displayName) },
-                        enabled = !isWorking && !isPreparing
-                    )
-                }
-            }
-            Text(
-                "Auto-detect works for mixed Hindi, English and Bengali audio.",
-                style = MaterialTheme.typography.bodySmall
             )
 
             // ---- Transcribe --------------------------------------------------
             Button(
                 onClick = {
                     val source = pickedFile ?: return@Button
-                    startTranscription(source, selectedSpec, language)
+                    startTranscription(source, selectedSpec, TranscriptionLanguage.ENGLISH)
                 },
                 enabled = pickedFile != null && selectedInstalled &&
                     !isWorking && !isPreparing && !isDownloadingModel,
@@ -755,6 +736,13 @@ private fun TranscriberScreen() {
                     ) { Text("Save .txt") }
                 }
             }
+
+            Text(
+                "Licenses: Parakeet TDT 0.6B v2 weights © NVIDIA, CC-BY-4.0; " +
+                    "sherpa-onnx ONNX export Apache-2.0. No endorsement implied.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 12.dp)
+            )
 
             Text(
                 "On-device only: your file never leaves the phone. " +

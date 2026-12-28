@@ -4,6 +4,10 @@ Date: 2026-12-24
 Status: Code complete, unit-tested, CI-built, locally inference-tested on CPU.
 **Not tested on a real Pixel 8** (see "Not tested" below).
 
+> Historical 1.1.0 report. The optional `whisper-large-v3` catalog entry was
+> removed from the app in 1.4.0 (see `remove-large-v3.md`); this report
+> describes the catalog as it existed then.
+
 ## Model chosen and why
 
 Default: **Whisper large-v3-turbo (multilingual, int8)**

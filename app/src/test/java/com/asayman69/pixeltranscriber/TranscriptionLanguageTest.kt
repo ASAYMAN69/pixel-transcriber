@@ -1,35 +1,23 @@
 package com.asayman69.pixeltranscriber
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscriptionLanguageTest {
     @Test
-    fun bengali_mapsToWhisperBn() {
-        assertEquals("Bengali", TranscriptionLanguage.BENGALI.displayName)
-        assertEquals("bn", TranscriptionLanguage.BENGALI.whisperCode)
-    }
-
-    @Test
-    fun autoMapsToEmpty_soWhisperDetects() {
-        assertEquals("", TranscriptionLanguage.AUTO.whisperCode)
-    }
-
-    @Test
-    fun existingLanguagesArePreserved() {
+    fun englishIsTheOnlyLanguage() {
+        assertEquals("English", TranscriptionLanguage.ENGLISH.displayName)
         assertEquals("en", TranscriptionLanguage.ENGLISH.whisperCode)
-        assertEquals("hi", TranscriptionLanguage.HINDI.whisperCode)
+        assertEquals(1, TranscriptionLanguage.entries.size)
     }
 
     @Test
-    fun pickerOrderAndCodes() {
-        // The UI renders TranscriptionLanguage.entries in this order;
-        // AUTO stays first/default and Bengali is exposed with "bn".
-        assertEquals(
-            listOf("", "en", "hi", "bn"),
-            TranscriptionLanguage.entries.map { it.whisperCode }
-        )
-        assertTrue(TranscriptionLanguage.entries.any { it.whisperCode == "bn" })
+    fun deprecatedLanguagesAndAutoFallBackToEnglish() {
+        // Hindi/Bengali/auto were removed from the UI for this English-only
+        // build; any stored/legacy code resolves to English rather than
+        // silently using another language.
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode("bn"))
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode("hi"))
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode(""))
     }
 }
