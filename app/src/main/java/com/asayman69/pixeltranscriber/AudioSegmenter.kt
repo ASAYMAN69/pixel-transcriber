@@ -217,4 +217,136 @@ internal object AudioSegmenter {
         }
         return result
     }
+
+    /**
+     * Parakeet chunking: split at pauses into 15–20 s target chunks with a
+     * hard max of 30 s and a 10 s minimum. Never fixed windows: a region is
+     * cut at its quietest frame inside the target window, and a region with
+     * no usable pause is split at its lowest-energy frame (still not an
+     * arbitrary grid). Short natural utterances are kept whole.
+     */
+    fun parakeetSegments(frameRms: FloatArray, totalSamples: Int): List<IntRange> {
+        if (frameRms.isEmpty() || totalSamples <= 0) return emptyList()
+        val speech = BooleanArray(frameRms.size) { frameRms[it] >= SPEECH_RMS }
+        if (speech.none()) return emptyList()
+
+        val target = (20 * SAMPLE_RATE).toInt()
+        val hardMax = (30 * SAMPLE_RATE).toInt()
+        val minChunk = (10 * SAMPLE_RATE).toInt()
+        val result = mutableListOf<IntRange>()
+
+        // First collect speech regions (merging short gaps, ignoring blips).
+        data class Region(val start: Int, val end: Int)
+        val regions = mutableListOf<Region>()
+        var i = 0
+        while (i < frameRms.size) {
+            if (!speech[i]) {
+                i++
+                continue
+            }
+            var startFrame = i
+            var lastSpeechFrame = i
+            var j = i
+            while (j < frameRms.size) {
+                if (speech[j]) {
+                    lastSpeechFrame = j
+                    j++
+                } else {
+                    var k = j
+                    while (k < frameRms.size && !speech[k]) k++
+                    if (k - j <= maxGapFrames) j = k else break
+                }
+            }
+            val start = startFrame * HOP_SAMPLES
+            val end = minOf(
+                totalSamples,
+                (lastSpeechFrame + 1) * HOP_SAMPLES + FRAME_SAMPLES
+            )
+            if (end - start >= minSpeechSamples) regions.add(Region(start, end))
+            i = j
+        }
+
+        fun quietestFrame(fromSample: Int, toSample: Int): Int {
+            val first = (fromSample / HOP_SAMPLES).coerceIn(0, frameRms.lastIndex)
+            val last = (toSample - 1).coerceIn(0, frameRms.lastIndex)
+            var best = first
+            for (f in first..last) if (frameRms[f] < frameRms[best]) best = f
+            return best
+        }
+
+        for (region in regions) {
+            val length = region.end - region.start
+            if (length <= target) {
+                result.add(region.start until region.end)
+                continue
+            }
+            if (length <= hardMax) {
+                // Split once at the quietest frame that leaves >= minChunk on
+                // both sides; otherwise keep one chunk (still <= 30 s).
+                val candidateFrame = quietestFrame(
+                    region.start + minChunk,
+                    region.end - minChunk,
+                )
+                val candidate = (candidateFrame + 1) * HOP_SAMPLES
+                if (candidate - region.start >= minChunk &&
+                    region.end - candidate >= minChunk
+                ) {
+                    result.add(region.start until candidate)
+                    result.add(candidate until region.end)
+                } else {
+                    result.add(region.start until region.end)
+                }
+                continue
+            }
+            // Longer than 30 s: walk with a 20 s target, splitting at quiet
+            // frames and never exceeding the 30 s hard max.
+            var chunkStart = region.start
+            while (chunkStart < region.end) {
+                var chunkEnd = minOf(chunkStart + target, region.end)
+                if (chunkEnd < region.end) {
+                    val from = chunkStart + minChunk
+                    val to = (chunkEnd - minChunk).coerceAtLeast(chunkStart + minChunk)
+                    val candidateFrame = quietestFrame(from, to)
+                    val candidate = (candidateFrame + 1) * HOP_SAMPLES
+                    if (candidate - chunkStart >= minChunk &&
+                        chunkEnd - candidate >= minChunk
+                    ) {
+                        chunkEnd = candidate
+                    }
+                }
+                if (chunkEnd - chunkStart > hardMax) {
+                    chunkEnd = minOf(chunkStart + hardMax, region.end)
+                }
+                result.add(chunkStart until chunkEnd)
+                chunkStart = chunkEnd
+            }
+        }
+        return result
+    }
+
+    /**
+     * Normalize quiet audio toward [targetRms] (bounded by [maxGain]) and
+     * clamp to [-1, 1]. Loud audio is returned unchanged. Pure Kotlin.
+     */
+    fun normalizeGain(
+        samples: FloatArray,
+        targetRms: Float = 0.05f,
+        maxGain: Float = 20f,
+    ): FloatArray {
+        if (samples.isEmpty()) return samples
+        var sumSquares = 0.0
+        var peak = 0.0
+        for (s in samples) {
+            val v = s.toDouble()
+            sumSquares += v * v
+            val a = if (v < 0) -v else v
+            if (a > peak) peak = a
+        }
+        if (peak >= 0.99) return samples
+        val rms = sqrt(sumSquares / samples.size).toFloat()
+        if (rms <= 0f) return samples
+        val gain = if (rms >= targetRms) 1f else (targetRms / rms).coerceAtMost(maxGain)
+        if (gain <= 1f) return samples
+        return FloatArray(samples.size) { (samples[it] * gain).coerceIn(-1f, 1f) }
+    }
 }

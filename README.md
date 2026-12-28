@@ -2,16 +2,18 @@
 
 On-device speech-to-text for the Google Pixel 8 (Tensor G3). Pick any
 audio or video file Android can decode, and the app transcribes it
-entirely on the phone — no server, no uploads, no account. Mixed
-Hindi + English (Hinglish) and Bengali audio work, because the engine
-is a multilingual Whisper model.
+entirely on the phone — no server, no uploads, no account. This build is
+**English-only**: it uses NVIDIA Parakeet TDT 0.6B v2 (default) with an
+optional Whisper base fallback. Hindi/Bengali/auto-detect are not offered
+in this build.
 
 - **Platform:** Pixel 8 / Tensor G3, **arm64-v8a only**. minSdk 26, targetSdk 35.
 - **Stack:** Kotlin + Jetpack Compose. Android MediaExtractor/MediaCodec
   for audio extraction (no FFmpeg bundled), sherpa-onnx (JNI) for
-  on-device Whisper inference.
+  on-device Whisper/Parakeet inference.
 - **License:** MIT (app code). sherpa-onnx itself is Apache-2.0; the
-  Whisper model is downloaded from Hugging Face under its upstream terms.
+  Parakeet weights are © NVIDIA, CC-BY-4.0; the Whisper model is
+  downloaded from Hugging Face under its upstream terms.
 
 ## The model is NOT in the APK
 
@@ -21,24 +23,32 @@ use the app downloads the model in-app:
 
 | Model | Files | Total (decimal) | Role |
 |---|---|---|---|
-| **Whisper large-v3-turbo** (default) | `turbo-encoder.int8.onnx` 674,716,297 B · `turbo-decoder.int8.onnx` 361,080,764 B · `turbo-tokens.txt` 816,730 B | **1,036,613,791 B (~1.04 GB)** | Default. Multilingual, much stronger than base, ~4x faster than large-v3 |
-| Whisper large-v3 (optional "max accuracy") | `large-v3-encoder.int8.onnx` 766,671,985 B · `large-v3-decoder.int8.onnx` 1,008,265,203 B · `large-v3-tokens.txt` 816,730 B | **1,775,753,918 B (~1.78 GB)** | Highest accuracy, slower |
-| Whisper base (optional fast fallback) | `base-encoder.int8.onnx` 29,120,534 B · `base-decoder.int8.onnx` 130,672,026 B · `base-tokens.txt` 816,730 B | **160,609,290 B (~161 MB)** | Weakest; may loop/hallucinate |
+| **Parakeet TDT 0.6B v2** (default, English) | archive `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2` 482,423,982 B → extracted `encoder.int8.onnx` 42,502,569 · `encoder.int8.weights` 609,820,416 · `decoder.int8.onnx` 7,257,753 · `joiner.int8.onnx` 1,739,080 · `tokens.txt` 9,384 · `ort.config` 43 | **661,329,245 B (~631 MB)** extracted (archive + extracted peak ~1.14 GB) | Default English. Strongest English in the sherpa-onnx package harness (6.48% FLEURS / 6.42% short WER), punctuation/casing, 2 threads CPU. Weights CC-BY-4.0 (NVIDIA); export Apache-2.0 (sherpa-onnx). |
+| Whisper base (English fallback) | `base-encoder.int8.onnx` 29,120,534 B · `base-decoder.int8.onnx` 130,672,026 B · `base-tokens.txt` 816,730 B | **160,609,290 B (~161 MB)** | Fallback only; weaker; may loop/hallucinate. Apache-2.0. |
 
-The tokens file is byte-identical across the three Whisper repos (same
-tokenizer). Sizes/SHA-256 are pinned in `ModelSpec`/`ModelManager.kt`;
-downloads stream to a `.part` file with HTTP Range resume, are verified
-with exact size + SHA-256, then atomically renamed into app-private
-storage (`files/models/<model>/`). The Transcribe button stays disabled
-until a verified model is present. **Delete model** removes it (and any
-partial download); it can be re-downloaded at any time. A download
-dialog shows the size and free storage first; not enough free space
+Parakeet uses its own 9,384-byte `tokens.txt`; Whisper base uses the
+shared 816,730-byte Whisper tokens. Sizes/SHA-256 are pinned in
+`ModelSpec`/`ModelManager.kt`. Parakeet is downloaded as the official
+tar.bz2 archive (482,423,982 B, SHA-256
+`32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775`),
+verified with the archive size/SHA-256, extracted into
+`files/parakeet-v2-int8/`, and every extracted file (including
+`encoder.int8.weights` and `ort.config`) is verified before use; the
+archive is then removed. Whisper files download individually to a `.part`
+file with HTTP Range resume, are verified with exact size + SHA-256, then
+atomically renamed into app-private storage. The Transcribe button stays
+disabled until a verified model is present. **Delete model** removes the
+model and any archived/partial download; it can be re-downloaded at any
+time. A download dialog shows the size (including the Parakeet
+archive+extracted peak) and free storage first; not enough free space
 disables the Download button.
 
-Why turbo: it is multilingual (so mixed Hindi + English / Hinglish and
-Bengali work) and far stronger than base, while staying much faster
-than large-v3 on a phone-class CPU. The language can be auto-detected,
-or forced to English, Hindi or Bengali in the app.
+Why Parakeet: it is English-only and the strongest English model in
+the sherpa-onnx package harness (6.48% FLEURS / 6.42% short-clip WER),
+with punctuation/casing, a normal encoder/decoder/joiner layout, and a
+commercial-friendly license (NVIDIA weights CC-BY-4.0; sherpa-onnx export
+Apache-2.0). It is ~631 MB extracted. The app is English-only for now
+(Hindi/Bengali/auto-detect removed); Whisper base is the fallback.
 
 ## How it works
 
@@ -49,10 +59,12 @@ or forced to English, Hindi or Bengali in the app.
    MediaCodec decodes it; samples are downmixed to mono and linearly
    resampled to 16 kHz, streamed chunk-by-chunk to a PCM16 WAV on disk
    (long files never load wholly into RAM).
-3. **Transcribe** — an energy-based VAD splits the WAV into
-   speech-bearing windows of at most 30 seconds (the model's native
-   length); silence/noise never reaches the model, which is a classic
-   source of invented/looping text. Segment texts are joined.
+3. **Transcribe** — Parakeet splits the WAV at pauses into 15–20 s
+   target chunks (hard max 30 s, min 10 s, never fixed windows) with a
+   lightweight RMS/silence detector and normalizes quiet gain before each
+   chunk; Whisper base uses the existing 30 s VAD windows. Chunk texts
+   are concatenated in order. Silence/noise never reaches the model,
+   which is a classic source of invented/looping text.
 4. **Result** — view, **Copy**, **Share**, or **Save .txt**.
 
 Container/codec support is exactly what Android's MediaCodec supports
@@ -110,17 +122,25 @@ adb install pixel-transcriber.apk
 - arm64-v8a only (Pixel 8 class devices); no x86_64 emulator image is
   packaged, so there is no emulator build of this APK.
 - Formats/codecs are limited by Android MediaCodec on the device.
-- Whisper *base* is a tradeoff: fast on Tensor G3 and good for
-  Hinglish/Bengali, but expect occasional errors on noisy audio, heavy
-  code-switching mid-sentence, or very long files (transcribed in 30 s
-  windows with silence skipped). The default turbo model is much
-  stronger; large-v3 is available as an optional "max accuracy"
-  choice. sherpa-onnx's Whisper backend only supports greedy search
-  (no beam search / temperature / condition-on-previous-logs), so the
-  anti-loop work is the stronger model + 30 s windows + silence
-  skipping, not decoder sampling tweaks.
+- Parakeet is **English-only** and does not detect language; non-English
+  audio is out of scope for this build. It must be split at pauses into
+  15–20 s chunks (hard max 30 s); whole-clip decoding can truncate past
+  ~69 s, which is why the chunker exists. Very quiet input is gain
+  normalized (bounded). The vendored sherpa-onnx 1.12.29 Kotlin binding
+  exposes no ORT session-options field, so the app uses `provider=cpu`
+  with `ort.config` (`SessionConfig.session.disable_prepacking=1`) stored
+  beside the model; on-device peak memory and whether the native build
+  auto-loads it still need validation. No Pixel/emulator measurement was
+  made for RTF/memory/accuracy; validate on target devices.
+- Whisper *base* is the English fallback: fast and small (~161 MB) but
+  weaker, and can loop/hallucinate on noisy audio or long files (30 s
+  VAD windows). sherpa-onnx's Whisper backend only supports greedy
+  search (no beam search/temperature), so anti-loop work is the stronger
+  model + silence windows, not decoder sampling tweaks.
 - Editing the transcript in-app is not supported — copy/share/save only.
 
 See `AGENTS/COMPLETIONS/android-transcriber.md` (1.0.0),
-`AGENTS/COMPLETIONS/bengali-support.md` (1.2.0) and
-`AGENTS/COMPLETIONS/background-lifecycle.md` (1.3.0) for build reports.
+`AGENTS/COMPLETIONS/bengali-support.md` (1.2.0),
+`AGENTS/COMPLETIONS/background-lifecycle.md` (1.3.0) and
+`AGENTS/COMPLETIONS/remove-large-v3.md` (1.4.0) and
+`AGENTS/COMPLETIONS/build-parakeet-english.md` (1.5.0) for build reports.

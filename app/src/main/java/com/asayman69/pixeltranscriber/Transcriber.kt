@@ -1,10 +1,12 @@
 package com.asayman69.pixeltranscriber
 
 import android.content.Context
+import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import java.io.File
 import java.io.RandomAccessFile
@@ -18,11 +20,21 @@ import java.nio.ByteOrder
  * model, we will infer the language from the input audio file").
  */
 enum class TranscriptionLanguage(val displayName: String, val whisperCode: String) {
-    AUTO("Auto-detect", ""),
     ENGLISH("English", "en"),
-    HINDI("Hindi", "hi"),
-    BENGALI("Bengali", "bn"),
 }
+
+/**
+ * Resolves the Whisper language code to the UI option. The app is
+ * English-only for now, so any code (including empty/auto, Hindi, Bengali)
+ * falls back to English. Kept pure so the mapping can be unit-tested.
+ */
+fun languageFromWhisperCode(code: String): TranscriptionLanguage =
+    TranscriptionLanguage.entries.firstOrNull { it.whisperCode == code }
+        ?: TranscriptionLanguage.ENGLISH
+
+// Logging helpers live in Diagnostics.kt (always on for one summary
+// line per job; per-segment detail in debug builds or with
+// -PbengaliDiagnostics).
 
 /**
  * On-device transcription with sherpa-onnx (Whisper) via JNI.
@@ -91,7 +103,8 @@ class Transcriber(
             }
         }
 
-        val config = buildConfig(language)
+        val isParakeet = spec.id == ModelSpec.parakeet.id
+        val config = if (isParakeet) buildParakeetConfig() else buildConfig(language)
         val totalSamples =
             ((wavFile.length() - AudioSegmenter.WAV_HEADER_BYTES).coerceAtLeast(0) / 2)
                 .toInt()
@@ -101,13 +114,20 @@ class Transcriber(
         // already canceled or there is no speech, the recognizer is never
         // loaded at all.
         val frameRms = AudioSegmenter.computeFrameRms(wavFile, totalSamples)
-        val hasSpeech = frameRms.any { it >= AudioSegmenter.SPEECH_RMS }
-        val ranges = if (hasSpeech) {
-            AudioSegmenter.segments(frameRms, totalSamples)
+        val ranges = if (isParakeet) {
+            AudioSegmenter.parakeetSegments(frameRms, totalSamples)
                 .ifEmpty { AudioSegmenter.fallbackWindows(totalSamples) }
         } else {
-            emptyList()
+            val hasSpeech = frameRms.any { it >= AudioSegmenter.SPEECH_RMS }
+            if (hasSpeech) {
+                AudioSegmenter.segments(frameRms, totalSamples)
+                    .ifEmpty { AudioSegmenter.fallbackWindows(totalSamples) }
+            } else {
+                emptyList()
+            }
         }
+        Diagnostics.jobStart(spec.id, language, ranges.size, totalSamples)
+
         if (ranges.isEmpty() || isCancelled()) {
             return TranscriptionOutcome(text = "", canceled = isCancelled())
         }
@@ -120,6 +140,7 @@ class Transcriber(
             )
             val results = mutableListOf<String>()
             var canceled = false
+            var emptySegments = 0
 
             RandomAccessFile(wavFile, "r").use { raf ->
                 for ((index, range) in ranges.withIndex()) {
@@ -145,28 +166,70 @@ class Transcriber(
                     val floats = FloatArray(shorts.size) {
                         shorts[it] / 32768f
                     }
+                    // Parakeet needs gain-normalized, 16 kHz mono input; the
+                    // Whisper path keeps the raw samples.
+                    val audio = if (isParakeet) {
+                        AudioSegmenter.normalizeGain(floats)
+                    } else {
+                        floats
+                    }
 
                     val stream = recognizer.createStream()
                     try {
-                        stream.acceptWaveform(floats, AudioSegmenter.SAMPLE_RATE)
+                        stream.acceptWaveform(audio, AudioSegmenter.SAMPLE_RATE)
                         recognizer.decode(stream)
                         val text = recognizer.getResult(stream).text.trim()
+                        if (text.isEmpty()) emptySegments++
+                        Diagnostics.segment(index + 1, ranges.size, range, text)
                         if (text.isNotEmpty()) results.add(text)
+                    } catch (e: Exception) {
+                        Log.e(Diagnostics.TAG, "segment ${index + 1} decode failed", e)
+                        throw e
                     } finally {
                         stream.release()
                     }
                 }
             }
-            return TranscriptionOutcome(
-                text = results.joinToString(" ").trim(),
-                canceled = canceled,
-            )
+            val text = results.joinToString(" ").trim()
+            Diagnostics.jobDone(spec.id, language, ranges.size, emptySegments, text, canceled)
+            return TranscriptionOutcome(text = text, canceled = canceled)
         } finally {
             // If the Transcriber owns the holder, release it here. If the
             // caller (service) owns it, that owner releases it in its own
             // finally block.
             if (ownHolder) holder.release()
         }
+    }
+
+    private fun buildParakeetConfig(): OfflineRecognizerConfig {
+        val dir = modelManager.modelDir
+        // NVIDIA Parakeet TDT 0.6B v2 int8: nemo_transducer with external
+        // encoder weights beside the graph. The vendored sherpa-onnx 1.12.29
+        // Kotlin binding has no ORT session-options field, so provider="cpu"
+        // is used; ort.config (disable_prepacking=1) is stored beside the
+        // model and should be loaded/auto-detected by the native build. If a
+        // future binding supports provider="cpu:<ort.config path>", switch
+        // to it and validate peak memory on-device.
+        return OfflineRecognizerConfig(
+            featConfig = FeatureConfig(
+                sampleRate = AudioSegmenter.SAMPLE_RATE,
+                featureDim = 80,
+            ),
+            modelConfig = OfflineModelConfig(
+                modelType = "nemo_transducer",
+                transducer = OfflineTransducerModelConfig(
+                    encoder = File(dir, "encoder.int8.onnx").absolutePath,
+                    decoder = File(dir, "decoder.int8.onnx").absolutePath,
+                    joiner = File(dir, "joiner.int8.onnx").absolutePath,
+                ),
+                tokens = File(dir, "tokens.txt").absolutePath,
+                numThreads = 2,
+                debug = false,
+                provider = "cpu",
+            ),
+            decodingMethod = "greedy_search",
+            maxActivePaths = 4,
+        )
     }
 
     private fun buildConfig(language: TranscriptionLanguage): OfflineRecognizerConfig {

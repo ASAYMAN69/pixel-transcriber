@@ -2,6 +2,7 @@ package com.asayman69.pixeltranscriber
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -9,24 +10,56 @@ import org.junit.Test
 
 class ModelSpecTest {
     @Test
-    fun defaultModel_isTurbo() {
-        assertSame(ModelSpec.whisperTurbo, ModelSpec.DEFAULT)
+    fun defaultModel_isParakeet() {
+        assertSame(ModelSpec.parakeet, ModelSpec.DEFAULT)
         assertTrue(ModelSpec.DEFAULT.isDefault)
-        assertEquals("whisper-turbo", ModelSpec.DEFAULT.id)
-        assertEquals(3, ModelSpec.ALL.size)
+        assertEquals("parakeet-tdt-0.6b-v2-int8", ModelSpec.DEFAULT.id)
+        assertEquals(2, ModelSpec.ALL.size)
+    }
+
+    @Test
+    fun parakeet_archiveAndFiles_matchHandoff() {
+        val p = ModelSpec.parakeet
+        assertTrue(p.isArchive)
+        assertEquals(482_423_982L, p.archiveSizeBytes)
+        assertEquals(
+            "32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775",
+            p.archiveSha256,
+        )
+        assertEquals(661_329_245L, p.totalSizeBytes)
+        assertEquals(p.archiveSizeBytes + p.totalSizeBytes, p.requiredDiskBytes)
+        assertEquals(6, p.files.size)
+        val weights = p.files.first { it.fileName == "encoder.int8.weights" }
+        assertEquals(609_820_416L, weights.expectedSizeBytes)
+        assertEquals(
+            "b6678f0e972a038eb45f0f891c3a6be4a810131570e1d4b4702112a7b5aacfbb",
+            weights.expectedSha256,
+        )
+        assertTrue(p.files.any { it.fileName == "ort.config" })
+        assertTrue(p.files.any { it.fileName == "encoder.int8.onnx" })
     }
 
     @Test
     fun totals_matchUpstreamInt8Files() {
-        // turbo-encoder (674,716,297) + turbo-decoder (361,080,764) +
-        // turbo-tokens (816,730)
-        assertEquals(1_036_613_791L, ModelSpec.whisperTurbo.totalSizeBytes)
-        // large-v3-encoder (766,671,985) + large-v3-decoder
-        // (1,008,265,203) + large-v3-tokens (816,730)
-        assertEquals(1_775_753_918L, ModelSpec.whisperLargeV3.totalSizeBytes)
+        // parakeet extracted files: encoder 42,502,569 + weights 609,820,416 +
+        // decoder 7,257,753 + joiner 1,739,080 + tokens 9,384 + ort.config 43
+        assertEquals(661_329_245L, ModelSpec.parakeet.totalSizeBytes)
         // base-encoder (29,120,534) + base-decoder (130,672,026) +
         // base-tokens (816,730)
         assertEquals(160_609_290L, ModelSpec.whisperBase.totalSizeBytes)
+    }
+
+    @Test
+    fun parakeetUsesOfficialArchiveUrl_baseUsesHuggingFace() {
+        assertTrue(
+            ModelSpec.parakeet.archiveUrl!!.endsWith(
+                "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"
+            )
+        )
+        assertEquals(
+            "csukuangfj/sherpa-onnx-whisper-base",
+            ModelSpec.whisperBase.repo,
+        )
     }
 
     @Test
@@ -37,28 +70,7 @@ class ModelSpecTest {
                 assertFalse(file.fileName, file.fileName.contains('\\'))
                 assertTrue(
                     file.fileName,
-                    file.expectedSha256.matches(Regex("^[0-9a-f]{64}$"))
-                )
-            }
-        }
-    }
-
-    @Test
-    fun urlsPointAtEachModelsOwnHuggingFaceRepo() {
-        val expectedRepos = mapOf(
-            "whisper-turbo" to "csukuangfj/sherpa-onnx-whisper-turbo",
-            "whisper-large-v3" to "csukuangfj/sherpa-onnx-whisper-large-v3",
-            "whisper-base" to "csukuangfj/sherpa-onnx-whisper-base",
-        )
-        ModelSpec.ALL.forEach { spec ->
-            val repo = expectedRepos[spec.id]
-            assertTrue("unknown model id ${spec.id}", repo != null)
-            spec.files.forEach { file ->
-                assertTrue(
-                    file.url(repo!!),
-                    file.url(repo!!).startsWith(
-                        "https://huggingface.co/$repo/resolve/main/${file.fileName}"
-                    )
+                    file.expectedSha256.matches(Regex("^[0-9a-f]{64}$")),
                 )
             }
         }
@@ -66,28 +78,49 @@ class ModelSpecTest {
 
     @Test
     fun fromId_knownAndUnknown() {
-        assertSame(ModelSpec.whisperLargeV3, ModelSpec.fromId("whisper-large-v3"))
+        assertSame(
+            ModelSpec.parakeet,
+            ModelSpec.fromId("parakeet-tdt-0.6b-v2-int8"),
+        )
+        assertSame(ModelSpec.whisperBase, ModelSpec.fromId("whisper-base"))
         assertNull(ModelSpec.fromId("does-not-exist"))
         assertNull(ModelSpec.fromId(null))
     }
 
     @Test
-    fun tokensFileIsSharedAcrossWhisperModels() {
-        val hash = ModelSpec.whisperTurbo.files
-            .first { it.fileName.endsWith(".txt") }
-            .expectedSha256
-        ModelSpec.ALL.forEach { spec ->
-            val tokens = spec.files.first { it.fileName.endsWith(".txt") }
-            assertEquals(hash, tokens.expectedSha256)
-            assertEquals(816_730L, tokens.expectedSizeBytes)
-        }
+    fun parakeetTokensAreDistinctFromWhisper() {
+        val parakeetTokens = ModelSpec.parakeet.files
+            .first { it.fileName.endsWith(".txt") }.expectedSha256
+        val baseTokens = ModelSpec.whisperBase.files
+            .first { it.fileName.endsWith(".txt") }.expectedSha256
+        assertNotEquals(parakeetTokens, baseTokens)
     }
 
     @Test
-    fun languageMapping_autoIsEmpty_soWhisperDetects() {
-        assertEquals("", TranscriptionLanguage.AUTO.whisperCode)
+    fun catalog_hasExactlyTwoModels_noLargeV3OrTurbo() {
+        assertEquals(2, ModelSpec.ALL.size)
+        assertEquals(
+            setOf("parakeet-tdt-0.6b-v2-int8", "whisper-base"),
+            ModelSpec.ALL.map { it.id }.toSet(),
+        )
+        assertTrue(
+            ModelSpec.ALL.none {
+                it.id.contains("large", ignoreCase = true) ||
+                    it.id.contains("turbo", ignoreCase = true)
+            }
+        )
+        assertSame(ModelSpec.parakeet, ModelSpec.DEFAULT)
+    }
+
+    @Test
+    fun languageMapping_englishOnly() {
         assertEquals("en", TranscriptionLanguage.ENGLISH.whisperCode)
-        assertEquals("hi", TranscriptionLanguage.HINDI.whisperCode)
+        assertEquals(1, TranscriptionLanguage.entries.size)
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode("en"))
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode(""))
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode("bn"))
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode("hi"))
+        assertEquals(TranscriptionLanguage.ENGLISH, languageFromWhisperCode("de"))
     }
 
     @Test
@@ -96,7 +129,6 @@ class ModelSpecTest {
         assertEquals(44, header.size)
         assertEquals("RIFF", String(header, 0, 4))
         assertEquals("WAVE", String(header, 8, 4))
-        // data size at offset 40, little-endian
         val dataSize = (header[40].toInt() and 0xFF) or
             ((header[41].toInt() and 0xFF) shl 8) or
             ((header[42].toInt() and 0xFF) shl 16) or
@@ -107,8 +139,7 @@ class ModelSpecTest {
     @Test
     fun formatSize_usesDecimalUnits() {
         assertEquals("512 B", ModelSpec.formatSize(512))
+        assertEquals("661.33 MB", ModelSpec.formatSize(661_329_245L))
         assertEquals("160.61 MB", ModelSpec.formatSize(160_609_290L))
-        assertEquals("1.04 GB", ModelSpec.formatSize(1_036_613_791L))
-        assertEquals("1.78 GB", ModelSpec.formatSize(1_775_753_918L))
     }
 }

@@ -277,9 +277,8 @@ class TranscriptionService : Service() {
                 return
             }
 
-            val language =
-                TranscriptionLanguage.entries.firstOrNull { it.whisperCode == languageCode }
-                    ?: TranscriptionLanguage.AUTO
+            val language = languageFromWhisperCode(languageCode)
+            Diagnostics.serviceJob(id, languageCode, language, modelId)
 
             holder = ModelHolder<OfflineRecognizer> { it.release() }
             activeHolder = holder

@@ -15,8 +15,14 @@ android {
         applicationId = "com.asayman69.pixeltranscriber"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 7
+        versionName = "1.5.0"
+
+        buildConfigField(
+            "boolean",
+            "BENGALI_DIAGNOSTICS",
+            providers.gradleProperty("bengaliDiagnostics").getOrElse("false"),
+        )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Pixel 8 / Tensor G3 only (arm64-v8a). No other ABI is packaged.
@@ -65,6 +71,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -84,6 +91,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    implementation("org.apache.commons:commons-compress:1.26.2") // tar.bz2 archive extraction for Parakeet
     testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

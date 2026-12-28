@@ -11,7 +11,7 @@ class JobRecordTest {
         id = "job-1",
         inputName = "meeting.wav",
         inputPath = "/data/data/com.asayman69.pixeltranscriber/files/jobs/job-1/input.bin",
-        modelId = "whisper-large-v3-turbo",
+        modelId = "parakeet-tdt-0.6b-v2-int8",
         language = "en",
         status = JobStatus.RUNNING,
         phase = JobPhase.TRANSCRIBING,
