@@ -69,9 +69,19 @@ Base: `main` (1.3.0 lifecycle + 1.4.0 large-v3 removal working tree).
 
 ## APK (CI-built) / CI
 
-Filled after the GitHub Actions run: path `/mnt/ee/aprojects/experiments/android-transcriber/app.apk`,
-size, SHA-256, version 1.5.0, run URL, and the Drive replacement result.
-See the PR/CI for the authoritative build.
+- Path: `/mnt/ee/aprojects/experiments/android-transcriber/app.apk`
+- Version: 1.5.0 (versionCode 7)
+- Size: 17,163,315 bytes
+- SHA-256: `01285118ef6e16fc5680a1f9f10970522945d4e52b12bf485afd1d46c5fbe07d`
+- CI: GitHub Actions run 52342136687 (branch `feat/parakeet-english`) — **passed**;
+  PR #6: https://github.com/ASAYMAN69/pixel-transcriber/pull/6
+- Verified locally on the downloaded artifact: `aapt` reports versionCode 7 /
+  versionName 1.5.0; `apksigner` verifies (APK Signature Scheme v2);
+  `lib/arm64-v8a/libonnxruntime.so` and `libsherpa-onnx-jni.so` are present;
+  no model/archive file is inside the APK (models download in-app).
+- Drive: the previous 1.4.0 `app.apk` (file id
+  `11jM59LMs_kqnJHOYxcDLa7QqURd7ofYx`, folder `stt`) was to be replaced by
+  this build; see the final report/commit for the Drive result.
 
 ## How to test on a device
 
