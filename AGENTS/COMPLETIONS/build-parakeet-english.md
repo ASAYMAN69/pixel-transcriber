@@ -79,9 +79,13 @@ Base: `main` (1.3.0 lifecycle + 1.4.0 large-v3 removal working tree).
   versionName 1.5.0; `apksigner` verifies (APK Signature Scheme v2);
   `lib/arm64-v8a/libonnxruntime.so` and `libsherpa-onnx-jni.so` are present;
   no model/archive file is inside the APK (models download in-app).
-- Drive: the previous 1.4.0 `app.apk` (file id
-  `11jM59LMs_kqnJHOYxcDLa7QqURd7ofYx`, folder `stt`) was to be replaced by
-  this build; see the final report/commit for the Drive result.
+- Drive: replaced the previous 1.4.0 `app.apk` at file id
+  `11jM59LMs_kqnJHOYxcDLa7QqURd7ofYx` (folder `stt`) with rclone/gdrive.
+  Downloading that id and hashing the content returns
+  `01285118ef6e16fc5680a1f9f10970522945d4e52b12bf485afd1d46c5fbe07d`,
+  matching the local `app.apk` (replacement verified). rclone warned that
+  its shared Google Drive client_id is retired during 2026 (non-fatal;
+  a custom client_id is recommended for future uploads).
 
 ## How to test on a device
 
